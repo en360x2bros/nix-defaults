@@ -20,7 +20,7 @@ let
 
       DEBUG=${if cfg.debug then "true" else "false"}
       CACHE_ENABLED=${if cfg.bootCache then "true" else "false"}
-      BASE_HOSTS="/etc/static/hosts"
+      BASE_HOSTS="/etc/static/hosts.nixos"
       FINAL_HOSTS="/etc/hosts"
       SUFFIX='${cfg.suffix}'
       SELF_HOST='${config.networking.hostName}${cfg.suffix}'
@@ -289,6 +289,24 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # /etc/hosts belongs to this module, not to the NixOS etc tree. With the
+    # default `environment.etc.hosts` every activation (setup-etc.pl,
+    # atomicSymlink) points /etc/hosts back at the bare /etc/static/hosts,
+    # and the *.ts names only return when tailscale-hosts(-boot) runs again
+    # in the unit phase — ~3-4 s later. Anything resolving a *.ts name in
+    # that window fails: on 2026-12-21 a Caddy reload on an ingress node
+    # marked both S3 gateways down (passive health, 30 s) and triggered a
+    # false failover takeover. The NixOS base entries (localhost,
+    # networking.hosts, extraHosts) move to /etc/hosts.nixos, which both
+    # render paths prepend; setup-etc never touches /etc/hosts again (its
+    # cleanup only removes symlinks into /etc/static, the rendered file is
+    # a regular file).
+    environment.etc.hosts.enable = lib.mkForce false;
+    environment.etc."hosts.nixos".source = config.environment.etc.hosts.source;
+    # Fresh installs (no rendered file yet) still get the base entries.
+    # "C" copies only when /etc/hosts does not exist.
+    systemd.tmpfiles.rules = [ "C /etc/hosts 0644 root root - /etc/static/hosts.nixos" ];
+
     systemd.timers.tailscale-hosts = {
       description = "Timer for updating Tailscale hosts";
       wantedBy = [ "timers.target" ];
@@ -326,7 +344,7 @@ in
               set -eu
               {
                 printf '# Hosts managed by NixOS configuration\n'
-                cat /etc/static/hosts
+                cat /etc/static/hosts.nixos
                 printf '# Tailscale hosts (boot cache)\n'
                 cat /var/lib/tailscale-hosts/peers
               } > /etc/hosts.tmp
